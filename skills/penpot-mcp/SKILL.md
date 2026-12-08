@@ -56,15 +56,17 @@ return {
 
 1. **认证**：`userToken` 只属于 MCP 传输层；Penpot 后端只认 cookie `auth-token` 或 `Authorization` 头，不认 URL 查询参数。不要在 `execute_code` 里 `fetch('/api/rpc/...')` 或 `fetch('/assets/...')`，那条路拿不到会话。插件内读写一律走 `penpot.*`。
 2. **插入**：统一 `parent.insertChild(index, shape)`；索引 0-based，2.18.7 下即视觉位置。不确定版本顺序时，先插一个测试块，`await penpot.waitForLayoutUpdate()` 后读 `y` 验证，再批量插入。
-3. **等布局**：任何改子元素/改尺寸后，读坐标前先 `await penpot.waitForLayoutUpdate()`。未等待时新插入元素的 `y` 可能全是 0（实测）。
+3. **等布局**：任何改子元素/改尺寸后，读坐标前先 `await penpot.waitForLayoutUpdate()`。未等待时新插入元素的 `y` 可能全是 0（实测）。**导出同理**：刚建/刚改字号的文本不等结算就 `export()`，会整块空白，而周围排版看着正常。
 4. **几何**：`width/height` 只读 → `resize(w,h)`；`parentX/parentY` 只读 → `penpotUtils.setParentXY(shape,x,y)`；`bounds` 只读。
-5. **文本**：`createText` 默认 `auto-width`，但**宽度只有 1px**；必须先 `resize(目标宽度, 10)` 再设 `growType="auto-height"`，否则文本按 1px 宽逐字换行（实测 14px 短句可测出 152px 高）。`resize()` 会把 `growType` 重置为 `"fixed"`，所以顺序不能反。
+5. **文本**：`createText` 默认 `auto-width`，但**宽度只有 1px**；必须先 `resize(目标宽度, 10)` 再设 `growType="auto-height"`，否则文本按 1px 宽逐字换行（实测 14px 短句可测出 152px 高）。`resize()` 会把 `growType` 重置为 `"fixed"`，所以顺序不能反。`createText("")` 返回 `null`（实测），占位用 `"—"`。
 6. **z 序**：由 `children` 顺序决定，先背景后前景；调整用 `bringToFront/sendToBack/setParentIndex`。
 7. **不发明样式**：只用已有 token / library / 组件；缺信息就问或留空，禁止自创颜色、字体、断点。
 8. **不重复日志**：`return` 的数据不要再用 `console.log` 打一遍。
 9. **图片验字节**：上传前查魔数（PNG/JPEG/GIF/WEBP），以 `<html`/`<!doc`/`{` 开头一律中止；上传后再查 `media.width/height` 非 0。
 10. **命名归一化**：名称里的 `/` 会被写成 `" / "`（实测），精确匹配前 `name.replace(/\s*\/\s*/g, "/")`，或改用 `-`/`__`。
 11. **改完必验**：有 `export_shape` 时落盘 PNG/SVG 目视确认；只有 `execute_code` 时返回尺寸/字节头并明确声明“未做视觉确认”，不能把头部校验写成目视通过。包含性检查按直接父容器逐层做（见第 3 节）。
+12. **交互目标传对象**：`addInteraction("click", { type: "navigate-to", destination: board })` 必须是 board 对象；传 `board.id` 字符串会被**静默丢弃**（实测：不报错、`interactions` 不增加）。接线后审计“空目的地数”，不能只数条数。
+13. **克隆带交互**：`clone()` 会连同 `interactions` 与绝对坐标一起复制。从已有屏克隆新屏后，先 `while (s.interactions.length) s.removeInteraction(s.interactions[0])` 再重接，否则返回键会跳回源屏的上级。
 
 ## 3. 标准工作流
 
@@ -138,6 +140,10 @@ return { outside: bad.slice(0, 10), count: bad.length,
 | 元素被裁掉 | 父级 `clipContent` + 子元素越界 | `setParentXY` 归零相对坐标，别放大父级 |
 | `message could not be cloned` | 返回值含函数或 shape/page 代理 | 只返回 id/name/数值；`getPages()` 若返回代理，先 map 成 `{id,name}` |
 | 验收通过但嵌套元素仍被裁 | 只检查了顶层 board | 按直接父容器逐层检查 |
+| `Tool ... not found`（插件工具突然消失） | 会话内工具绑定掉了，不是代码错 | 重新 `tool_search("penpot execute_code")` 后再调；若 `execute_code` 与 `penpot_api_info` 同时 not found，是插件/连接断了，让用户重开插件窗口 |
+| 导出图里新文本整块空白 | 改完立即 `export()`，布局未结算 | 先 `await penpot.waitForLayoutUpdate()` 再导出 |
+| 接线条数比预期少 / 点了没反应 | `destination` 传了 id 字符串 | 改传 board 对象，并用“空目的地审计”兜底 |
+| 新屏返回键跳到别的屏 | 克隆时继承了源页 `interactions` | 克隆后清空交互，再逐条重接并比对目的地 |
 
 ## 5. 交付前检查清单
 
@@ -154,6 +160,8 @@ return { outside: bad.slice(0, 10), count: bad.length,
 - [ ] 贴底栏底边等于 board 底边；等分项无 1px 越界
 - [ ] 可点击外观都有行为，或已明确降级为展示；示例数据跨屏一致
 - [ ] 交互数、flow 数、重复接线和自跳已读回；多余 flow 已清理
+- [ ] 空目的地数为 0；每条 `{from,to}` 与屏幕清单一致（克隆继承的返回键已清空重接）
+- [ ] 每次导出前已 `await penpot.waitForLayoutUpdate()`，图中无整块缺失文本
 - [ ] view mode 未实际点击时，明确写“数据层通过”，不写“流程可用”
 
 ## 参考

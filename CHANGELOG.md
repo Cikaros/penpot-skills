@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `api-pitfalls.md` 新增 6.6「克隆副本会带走交互与坐标」与 6.7「交互目的地必须是 board 对象」：`clone()` 会连同 `interactions`、绝对坐标一起复制；`destination` 传 id 字符串会被静默丢弃，并给出空目的地审计写法。
+- `api-pitfalls.md` 文本节补 `createText("")` 返回 `null`，以及同名文案按 `characters` 反查的 `findText` 写法。
+- `screen-kit.md` 第 4.2 节补接线两条硬规则（目标传对象、克隆后清空继承交互）；第 5 节补“导出前等布局”“改动前先读全屏 y/height”；第 6 节反模式表与第 7 节清单同步增项。
+- `SKILL.md` 铁律新增第 12、13 条（交互目标传对象、克隆带交互），失败速查补 `Tool ... not found`、导出空白、接线被吞、克隆返回链四条。
+- `docs/penpot-mcp/pitfalls.md` 同步 6.7/6.8、第 7 节工具绑定与导出顺序、错误索引与验收清单。
+
+### Fixed
+
+- 明确“改内容 → `await penpot.waitForLayoutUpdate()` → `export()`”的顺序：不等布局直接导出，新文本会整块缺失而周围排版正常。
+- 分流“工具绑定掉了”与“插件连接断了”：前者重新 `tool_search` 即可恢复，后者两个插件工具会同时 not found，应让用户重开插件，而不是改代码或重复重试。
+
 ## v0.7.4
 
 ### Fixed

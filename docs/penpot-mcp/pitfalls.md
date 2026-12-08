@@ -428,6 +428,42 @@ flow.name = "checkout";
 - `[实测-真实文件]` `removeFlow` 只删 flow，不删 shape 上的 interaction；清理后要复读交互数，确认没有误删。
 - 多起点/多流程才用 `createFlow` 追加；清理时先 `removeFlow`，再删 board。单路径默认只保留一条主流程。
 
+### 6.7 克隆副本会带走交互与坐标
+
+- `[实测-真实文件]` `clone()` 复制整个对象状态，包括 `interactions` 和绝对 `x/y`。把已有屏克隆成新屏后，新屏的「返回」仍指向源屏上一级，点下去跳错屏幕。
+- 克隆后先清空再重接：
+
+```js
+while (shape.interactions.length) shape.removeInteraction(shape.interactions[0]);
+await shape.addInteraction("click", { type: "navigate-to", destination: target });
+```
+
+- 克隆出的子元素仍是绝对坐标，进新 board 后要 `penpotUtils.setParentXY(shape, localX, localY)`，或整页克隆后统一偏移一次（且只能一次）。
+
+### 6.8 交互目的地必须是 board 对象
+
+```js
+await trigger.addInteraction("click", { type: "navigate-to", destination: targetBoard });      // ✅
+trigger.addInteraction("click", { type: "navigate-to", destination: targetBoard.id });          // ❌ 静默丢弃
+```
+
+- `[实测]` 传 id 字符串不抛错，`interactions.length` 也不增加，属于“看不出错但没接上”。接完发现总数比预期少，先查这里。
+- 审计要看目的地，不只看条数：
+
+```js
+const rows = [];
+(function walk(node) {
+  for (const child of node.children || []) {
+    for (const i of child.interactions || []) {
+      rows.push({ from: child.name, to: i.action?.destination?.name ?? null });
+    }
+    walk(child);
+  }
+})(board);
+```
+
+- `to` 为空 = 接线被吞；`to` 与屏幕清单不符 = 指向错（多为克隆继承）。两种都不能交付。
+
 ## 7. 执行环境与工具面
 
 - `[实测]` 执行上下文没有 `location`/`window`/`document`；写 `location.origin` 会直接 `Cannot read properties of undefined`。
@@ -439,6 +475,8 @@ flow.name = "checkout";
 - `shape.export({type:"png", scale:2})` 支持缩放：200×100 的画板，1 倍导出 200×100，2 倍 400×200，0.5 倍 100×50（PNG IHDR 实读）`[实测]`。`type:"svg"` 返回以 `<svg` 开头的 UTF-8 字节 `[实测]`。
 - 页面可 `penpot.createPage()` 后直接 `page.remove()`，不会切换当前页 `[实测]`；适合做临时验收页。
 - 跨调用状态放 `storage`；普通变量不保留。
+- `[实测-真实文件]` 导出前必须等布局：新建或改过字号的文本，不等 `await penpot.waitForLayoutUpdate()` 就 `export()`，会整块不出现，而周围排版完全正常。顺序固定为“改内容 → 等布局 → 导出”。
+- `[实测]` 会话内工具绑定会中途掉：`execute_code` 突然返回 `Tool ... not found`，但 `tool_search` 仍能列出定义。重新 `tool_search("penpot execute_code")` 后即可继续；若 `execute_code` 与 `penpot_api_info` 同时 not found，则是插件/连接断开，让用户重开插件窗口，不要反复重试同一调用。
 
 ## 8. 错误信息索引
 
@@ -455,6 +493,10 @@ flow.name = "checkout";
 | `Value not valid: [object ShapeProxy] ... Code: :shapes` | `createVariantFromComponents` 不收 shape/ID | 暂用独立组件模拟变体 |
 | `Value not valid: ... Code: :fills` | fill 里塞了 LibraryColor 对象 | `fillColor` + `fillColorRefId` + `fillColorRefFile` |
 | `decoded size is zero` | 图片字节无效或为错误页 | 上传前查魔数，换源 |
+| `Tool ... not found`（工具定义仍可搜到） | 会话内工具绑定掉了 | 重新 `tool_search` 再调；两个插件工具同时 not found 则重开插件 |
+| 导出 PNG 里新文本整块空白 | 导出前未等布局结算 | `await penpot.waitForLayoutUpdate()` 后再 `export()` |
+| 点了没反应 / 接线条数偏少 | `destination` 传了 id 字符串 | 改传 board 对象，并审计空目的地 |
+| 新屏返回键跳到别屏 | 克隆时继承了源屏 `interactions` | 克隆后清空交互再逐条重接 |
 
 ## 9. 验收清单
 
@@ -465,3 +507,7 @@ flow.name = "checkout";
 - [ ] 颜色/字号来自 token 或现有样式
 - [ ] 图片 `fillImage` 存在，字节头正常，`media.width/height` 非 0
 - [ ] 每个改动过的画板都导出过 PNG 并目视确认
+- [ ] 导出前已 `await penpot.waitForLayoutUpdate()`，无整块缺失文本
+- [ ] 交互审计：空目的地为 0，每条 `{from,to}` 与屏幕清单一致
+- [ ] 克隆得到的屏/按钮已清空继承的 interaction，返回链正确
+- [ ] 在已有屏上插入的区块有独立纵向空间，未压住原有文字

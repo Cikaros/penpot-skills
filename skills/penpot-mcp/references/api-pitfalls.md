@@ -79,6 +79,21 @@ text.fontSize = 16;
 - `fontSize`/`lineHeight`/`letterSpacing`/`fontWeight` 读回是字符串，计算前 `parseFloat`。
 - 中文用 `penpot.fonts.findByName("Noto Sans SC")`（实测可用，`gfont-noto-sans-sc`）；系统字体名如 `Microsoft YaHei` 返回 `null`。设置时同时写 `fontId`/`fontVariantId`/`fontFamily`。
 - 溢出优先查“宽度是否给对”与 `growType`，不要先缩字号。
+- `penpot.createText("")` 返回 `null`（实测）：空文本直接建不出来。占位内容用 `"—"`，等数据就绪再改 `characters`。
+- 同一屏上出现多个相同文案（“返回”“保存”）时，按名称无法唯一定位；按 `characters` 反查：
+
+```js
+const findText = (root, value) => {
+  let hit = null;
+  (function walk(node) {
+    for (const child of node.children || []) {
+      if (!hit && child.type === "text" && child.characters === value) hit = child;
+      walk(child);
+    }
+  })(root);
+  return hit;
+};
+```
 
 ## 4. 图片与填充
 
@@ -237,6 +252,54 @@ flow.name = "checkout";
 - 等分导航用 `unit = board.width / n`、`x = i * unit`；文本宽度不能超过 item，否则会多出 1px 被裁切。
 - 可点击外观必须有行为；只做一个详情样例时，其余同类卡片应去掉箭头/按钮态，避免“点工作却看到生活详情”。
 
+### 6.6 克隆副本会带走交互与坐标（真实文件实测）
+
+`board.clone()` / `shape.clone()` 复制的是**整个对象状态**，包括 `interactions` 和绝对 `x/y`。
+
+- 从“备份与恢复”页克隆屏幕壳子后，克隆页里的 `back` 按钮仍指向原页的上一级，点下去跳错屏幕；`addInteraction` 前必须先清：
+
+```js
+while (shape.interactions.length) shape.removeInteraction(shape.interactions[0]);
+await shape.addInteraction("click", { type: "navigate-to", destination: target });
+```
+
+- 克隆后 `x/y` 还是源页面的绝对坐标；进新 board 必须 `penpotUtils.setParentXY(shape, localX, localY)` 或在克隆整页后统一偏移一次。
+- 验收时逐屏打印 `{board, shape, destination}`，路径名要和屏幕清单对得上；只数交互总数会漏掉“数量对、指向错”。
+
+### 6.7 交互目的地必须是 board 对象
+
+```js
+// ✅ 传对象：生效
+await trigger.addInteraction("click", { type: "navigate-to", destination: targetBoard });
+
+// ❌ 传 id 字符串：静默丢弃，不报错、不产生 interaction
+trigger.addInteraction("click", { type: "navigate-to", destination: targetBoard.id });
+```
+
+- 传字符串 id 时 `addInteraction` 不抛错，`interactions` 长度也不增加（真实文件实测）。批量接线后看到“总数比预期少”，先怀疑这里。
+- 接线后必须做一次目的地审计，而不是只数条数：
+
+```js
+const audit = (root) => {
+  const out = [];
+  (function walk(node) {
+    for (const child of node.children || []) {
+      for (const i of child.interactions || []) {
+        out.push({
+          from: child.name,
+          action: i.action?.type ?? null,
+          to: i.action?.destination?.name ?? null,
+        });
+      }
+      walk(child);
+    }
+  })(root);
+  return { total: out.length, empty: out.filter(x => !x.to).length, out };
+};
+```
+
+- `empty > 0` 说明有接线被吞；`to` 与屏幕清单不一致说明指向错（多为克隆继承）。两种情况都不能交付。
+
 ## 7. 执行环境
 
 - 无 `location`/`window`/`document`（实测）；`location.origin` 会直接抛错。
@@ -249,3 +312,5 @@ flow.name = "checkout";
 - `openPage(page)` 返回 Promise，必须 `await`；否则目标页未激活，写入报 `Cannot modify a page that is not currently active`（实测）。
 - 单次 30 秒硬超时；批量操作分片、可重入。
 - 只暴露 `execute_code` 的部署里，没有 `export_shape`/`import_image`；用 `shape.export()` 与 `uploadMediaData` 替代。
+- **导出前必须等布局**：新建/改字号后立即 `export()`，新文本可能整块缺失，导出图看起来“排版正常但没字”（真实文件实测）。顺序固定为 改内容 → `await penpot.waitForLayoutUpdate()` → `export()`。
+- **工具绑定会中途失效**：同一会话里 `execute_code` 可能突然返回 `Tool ... not found`，而 `tool_search` 仍能列出它的定义。此时重新 `tool_search("penpot execute_code")` 后再调用即可恢复；若 `execute_code` 与 `penpot_api_info` 同时 not found，是插件/连接断了，要用户重开插件窗口，不要改代码或反复重试同一调用。
